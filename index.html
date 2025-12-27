@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Auguri 2026 - Delfino Rega</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Inter', sans-serif; }
+        canvas { display: block; }
+        
+        #ui {
+            position: absolute; top: 20px; left: 20px; z-index: 100;
+            background: rgba(0, 0, 0, 0.7); backdrop-filter: blur(10px);
+            padding: 20px; border-radius: 12px; color: white;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .controls { display: flex; flex-direction: column; gap: 8px; }
+        input[type="color"] { border: none; width: 100%; height: 30px; cursor: pointer; border-radius: 5px; }
+        
+        #video-preview {
+            position: absolute; bottom: 20px; right: 20px;
+            width: 160px; height: 120px; border-radius: 10px;
+            border: 2px solid #00ffcc; transform: scaleX(-1);
+        }
+        
+        .loading {
+            position: fixed; inset: 0; background: #000; color: #00ffcc;
+            display: flex; justify-content: center; align-items: center; z-index: 1000;
+            text-transform: uppercase; letter-spacing: 4px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="loading" class="loading">Inizializzazione Sistema...</div>
+
+    <div id="ui">
+        <h2 style="margin: 0 0 10px 0; font-size: 16px;">SISTEMA PARTICELLARE 2026</h2>
+        <div class="controls">
+            <label style="font-size: 11px;">COLORE FUOCHI</label>
+            <input type="color" id="colorPicker" value="#00ffcc">
+            <div style="font-size: 11px; margin-top: 10px; color: #aaa; line-height: 1.4;">
+                • <b>Mano Aperta:</b> Sposta le lettere<br>
+                • <b>Pugno Chiuso:</b> Comprime il testo<br>
+                • <b>Lontano/Vicino:</b> Cambia intensità
+            </div>
+        </div>
+    </div>
+
+    <video id="webcam" style="display:none;" autoplay playsinline></video>
+    <video id="video-preview" autoplay playsinline></video>
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.158.0/build/three.module.js"
+        }
+    }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        // Configurazione MediaPipe Hands (via CDN)
+        import { HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0";
+
+        let handLandmarker;
+        const video = document.getElementById("webcam");
+        const videoPreview = document.getElementById("video-preview");
+        
+        let scene, camera, renderer, particles;
+        const PARTICLE_COUNT = 20000;
+        let positions, targetPositions, initialPositions;
+        let handX = 0, handY = 0, isHandClosed = false, handActive = false;
+
+        async function init() {
+            // 1. Setup AI
+            const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0/wasm");
+            handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                baseOptions: { modelAssetPath: `https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`, delegate: "GPU" },
+                runningMode: "VIDEO", numHands: 1
+            });
+
+            // 2. Setup Webcam
+            const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+            video.srcObject = stream;
+            videoPreview.srcObject = stream;
+            video.play();
+
+            // 3. Setup Three.js
+            setupThreeJS();
+            generateTextParticles();
+            
+            document.getElementById('loading').style.display = 'none';
+            animate();
+        }
+
+        function setupThreeJS() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 6;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            document.body.appendChild(renderer.domElement);
+
+            const geo = new THREE.BufferGeometry();
+            positions = new Float32Array(PARTICLE_COUNT * 3);
+            targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+            
+            geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            
+            const mat = new THREE.PointsMaterial({
+                size: 0.035,
+                color: 0x00ffcc,
+                transparent: true,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
+            });
+
+            particles = new THREE.Points(geo, mat);
+            scene.add(particles);
+
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+
+            document.getElementById('colorPicker').addEventListener('input', (e) => {
+                particles.material.color.set(e.target.value);
+            });
+        }
+
+        function generateTextParticles() {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            canvas.width = 1200;
+            canvas.height = 400;
+
+            // Disegno del testo nitido per campionamento
+            ctx.fillStyle = 'white';
+            ctx.textAlign = 'center';
+            
+            // Riga 1: BUON 2026
+            ctx.font = 'bold 140px Arial';
+            ctx.fillText('BUON 2026', 600, 160);
+            
+            // Riga 2: da DELFINO REGA
+            ctx.font = 'bold 70px Arial';
+            ctx.fillText('da DELFINO REGA', 600, 280);
+
+            const data = ctx.getImageData(0, 0, 1200, 400).data;
+            const points = [];
+
+            for (let y = 0; y < 400; y += 2) {
+                for (let x = 0; x < 1200; x += 2) {
+                    if (data[(y * 1200 + x) * 4] > 128) {
+                        points.push({
+                            x: (x - 600) * 0.012,
+                            y: (200 - y) * 0.012,
+                            z: 0
+                        });
+                    }
+                }
+            }
+
+            // Riempiamo le particelle con i punti del testo
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const pt = points[i % points.length];
+                targetPositions[i * 3] = pt.x;
+                targetPositions[i * 3 + 1] = pt.y;
+                targetPositions[i * 3 + 2] = pt.z;
+
+                // Partono da posizioni casuali
+                positions[i * 3] = (Math.random() - 0.5) * 20;
+                positions[i * 3 + 1] = (Math.random() - 0.5) * 20;
+                positions[i * 3 + 2] = (Math.random() - 0.5) * 20;
+            }
+        }
+
+        function detectHand() {
+            if (handLandmarker && video.readyState >= 2) {
+                const results = handLandmarker.detectForVideo(video, performance.now());
+                if (results.landmarks && results.landmarks.length > 0) {
+                    handActive = true;
+                    const lm = results.landmarks[0];
+                    
+                    // Coordinate invertite per specchio
+                    handX = (0.5 - lm[9].x) * 10;
+                    handY = (0.5 - lm[9].y) * 8;
+
+                    // Calcolo pugno: distanza tra pollice e mignolo
+                    const d = Math.hypot(lm[4].x - lm[20].x, lm[4].y - lm[20].y);
+                    isHandClosed = d < 0.15;
+                } else {
+                    handActive = false;
+                }
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            detectHand();
+
+            const posAttr = particles.geometry.attributes.position;
+            const time = performance.now() * 0.002;
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const i3 = i * 3;
+                
+                // Target originale (la lettera)
+                let tx = targetPositions[i3];
+                let ty = targetPositions[i3 + 1];
+                let tz = targetPositions[i3 + 2];
+
+                if (handActive) {
+                    const dx = handX - posAttr.array[i3];
+                    const dy = handY - posAttr.array[i3 + 1];
+                    const dist = Math.sqrt(dx * dx + dy * dy);
+
+                    if (isHandClosed) {
+                        // PUGNO: Attrazione totale
+                        tx = handX;
+                        ty = handY;
+                        tz = 0;
+                    } else {
+                        // MANO APERTA: Repulsione locale (effetto tocco)
+                        if (dist < 1.5) {
+                            tx -= (dx / dist) * 1.0;
+                            ty -= (dy / dist) * 1.0;
+                        }
+                    }
+                }
+
+                // Interpolazione fluida verso il target (Lerp)
+                posAttr.array[i3] += (tx - posAttr.array[i3]) * 0.08;
+                posAttr.array[i3 + 1] += (ty - posAttr.array[i3 + 1]) * 0.08;
+                posAttr.array[i3 + 2] += (tz - posAttr.array[i3 + 2]) * 0.08;
+
+                // Leggero jitter per effetto "fuoco d'artificio"
+                posAttr.array[i3] += Math.sin(time + i) * 0.002;
+            }
+
+            posAttr.needsUpdate = true;
+            renderer.render(scene, camera);
+        }
+
+        init();
+    </script>
+</body>
+</html>
